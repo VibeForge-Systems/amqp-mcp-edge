@@ -5,7 +5,6 @@
 **Typed AMQP execution channel for MCP edge workers**
 
 [![Status: pre-1.0](https://img.shields.io/badge/status-pre--1.0-orange.svg)](#status-and-known-limitations)
-[![CI](https://github.com/VibeForge-Systems/amqp-mcp-edge/actions/workflows/ci.yml/badge.svg)](https://github.com/VibeForge-Systems/amqp-mcp-edge/actions/workflows/ci.yml)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.x-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -89,7 +88,7 @@ share a broker.
 
 ## Installation
 
-> **Not yet published to npm.** The first release will be published from CI with
+> **Not yet published to npm.** The first release will be published by the release workflow with
 > [npm provenance](https://docs.npmjs.com/generating-provenance-statements). Until then, build
 > from source (see [Development](#development)).
 
@@ -488,8 +487,8 @@ then delete them. By default they use port 15672 on the broker host (the docker 
 publishes it) with the credentials of the AMQP URL, which must belong to an administrator.
 `AMQP_INTEGRATION_MANAGEMENT_URL`, `AMQP_INTEGRATION_MANAGEMENT_USERNAME` and
 `AMQP_INTEGRATION_MANAGEMENT_PASSWORD` override them. Without the management API those tests are
-skipped, with the reason; `AMQP_INTEGRATION_REQUIRE_MANAGEMENT=1` makes them fail instead, as CI
-does.
+skipped, with the reason; `AMQP_INTEGRATION_REQUIRE_MANAGEMENT=1` makes them fail instead, as the
+merge bar (`.vibeforge/gates.yaml`) and the release workflow do.
 
 ### End-to-end example
 

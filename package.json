@@ -75,7 +75,9 @@
     "docker:rabbitmq:up": "docker compose -f docker/docker-compose.rabbitmq.yml up -d",
     "docker:rabbitmq:down": "docker compose -f docker/docker-compose.rabbitmq.yml down",
     "docker:rabbitmq:logs": "docker compose -f docker/docker-compose.rabbitmq.yml logs rabbitmq",
-    "release:check": "npm run test:all && npm pack --dry-run"
+    "release:check": "npm run test:all && npm pack --dry-run",
+    "prepare": "node -e \"const fs=require('fs');if(!fs.existsSync('.git')){process.exit(0)}require('child_process').execFileSync('git',['config','core.hooksPath','.vibeforge/hooks'],{stdio:'inherit'})\"",
+    "gate": ".vibeforge/gate.sh"
   },
   "keywords": [
     "mcp",

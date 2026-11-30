@@ -1,0 +1,6 @@
+# Identities that may appear in commits pushed from this repository (identity-check).
+# One extended regex per line, matched case-insensitively against author, committer,
+# tagger and trailer emails. List only identities that are already public.
+@users\.noreply\.github\.com$
+^noreply@anthropic\.com$
+@vibeforgesystems\.com$
