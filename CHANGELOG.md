@@ -3,9 +3,11 @@
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project
-follows [Semantic Versioning](https://semver.org/). Version 0.1.0 has not been published yet.
+follows [Semantic Versioning](https://semver.org/). 0.1.0 is the first release.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-11-30
 
 ### Added
 
@@ -90,6 +92,9 @@ follows [Semantic Versioning](https://semver.org/). Version 0.1.0 has not been p
 - `docs/PROTOCOL.md` specifies the lifecycle messages and their sending and liveness rules, the
   capability digest with a test vector, the job conventions, the failure codes, and how a 1.0
   consumer treats a message type it does not know
+- initial publish candidate for amqp-mcp-edge
+- public modules for config, contracts, consumer, publisher, connection, health, and testing
+- unit tests covering envelope validation, compatibility validation, routing, and mock round trips
 
 ### Changed
 
@@ -162,11 +167,3 @@ follows [Semantic Versioning](https://semver.org/). Version 0.1.0 has not been p
   `mcp.edge.dlx`, in either topology mode; the library never declares a queue on it.
   `docs/PROTOCOL.md` documents what an operator declares, which jobs are dead-lettered, and why
   the queue must exist before any node starts
-
-## [0.1.0] - unreleased
-
-### Added
-
-- initial publish candidate for amqp-mcp-edge
-- public modules for config, contracts, consumer, publisher, connection, health, and testing
-- unit tests covering envelope validation, compatibility validation, routing, and mock round trips

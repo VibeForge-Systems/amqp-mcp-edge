@@ -38,7 +38,8 @@ A release is a version tag. Pushing `vX.Y.Z` (or `vX.Y.Z-<prerelease>`) runs
 
 1. **checks the tag** with `scripts/release-preflight.mjs`: it must be `v` plus the
    `package.json` version, and `CHANGELOG.md` must have a non-empty `## [X.Y.Z] - YYYY-MM-DD`
-   section. CI runs the same check, without the date, on every pull request;
+   section. The merge bar (`.vibeforge/gate.sh`) runs the same check, without the date, on every
+   push;
 2. **builds and tests**: `npm ci` with no dependency cache, typecheck, unit tests, integration
    tests against RabbitMQ 4 with the management API, build, and `npm pack`. This job can only read
    the repository;

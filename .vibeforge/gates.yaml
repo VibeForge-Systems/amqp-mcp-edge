@@ -1,0 +1,530 @@
+# =============================================================================
+# amqp-mcp-edge — merge bar
+# =============================================================================
+# This file declares the checks that must pass before work leaves this
+# repository. It is the source of truth: `.vibeforge/gate.sh` runs it and the git
+# hooks in `.vibeforge/hooks/` enforce it. There is no hosted CI: the GitHub
+# Actions CI workflow this replaces (.github/workflows/ci.yml) was removed when
+# this gate went in; every check it ran is below. `npm ci` arms the hooks (the
+# `prepare` script). .github/workflows/release.yml stays: it builds, releases
+# and publishes a pushed tag, which a local gate cannot do with provenance.
+#
+#   .vibeforge/gate.sh                 the full bar
+#   .vibeforge/gate.sh --stage commit  the fast subset
+#   .vibeforge/gate.sh --list          what is declared
+#   .vibeforge/gate.sh --explain <id>  why a check exists
+#
+# THE CONTRACT: green means every declared check actually ran and passed. A
+# check whose tool is missing is reported SKIP and the run exits non-zero —
+# never counted as a pass. Keep it that way.
+#
+# NOT COVERED BY THIS GATE — keep this current:
+#   - The Node matrix. The old CI ran Node 22.x and 24.x; this runs whatever
+#     node is on PATH. package.json declares engines.node >=22, so a break that
+#     appears on only one of them is caught by nothing here.
+#   - The broker version. CI ran RabbitMQ 4 (rabbitmq:4-management); this runs
+#     against whichever broker answers on 127.0.0.1 (`npm run
+#     docker:rabbitmq:up` starts the compose one). A 3.x broker passes tests a
+#     4.x broker might not, and the reverse.
+#   - A clean checkout. This runs in your working tree; use --pristine for a
+#     run against exactly what is committed.
+#   - The release itself: tag preflight with a date, the GitHub Release and the
+#     npm publish run in release.yml on a pushed tag, not here.
+# =============================================================================
+
+meta:
+  name: amqp-mcp-edge
+  default_stage: push
+  path_prepend: ./node_modules/.bin
+
+checks:
+
+  # --- stage: commit — fast, runs on every commit ---------------------------
+
+  - id: gate-manifest-parses
+    desc: the manifest itself is valid
+    stage: commit
+    why: |
+      A manifest that stops parsing takes the whole gate with it — and the
+      failure would otherwise surface at the least convenient moment, mid-push.
+      `--list` parses and validates without running anything.
+    run: |
+      "$VF_ROOT/.vibeforge/gate.sh" --list > /dev/null
+      echo "manifest parses"
+
+  - id: no-merge-markers
+    desc: no unresolved conflict markers
+    stage: commit
+    why: |
+      A committed conflict marker usually still compiles in a config file or a
+      document, so nothing else catches it. One grep, effectively free.
+    run: |
+      if git grep -nE '^(<<<<<<<|>>>>>>>) ' -- . ; then
+        echo "unresolved merge conflict markers above"
+        exit 1
+      fi
+      echo "no conflict markers"
+
+  - id: line-endings
+    desc: no CRLF line endings in tracked text files
+    stage: commit
+    why: |
+      The gate's own honest limit is that it runs on one OS — structural
+      checks that catch other-OS breakage are the cheap fraction of the matrix
+      you do not have. CRLF is the classic case: a shell script with CRLF
+      fails with an error naming the wrong problem entirely.
+    run: |
+      if git grep -Il $'\r' -- . ; then
+        echo "CRLF line endings in the files above (add '* text=auto' to .gitattributes)"
+        exit 1
+      fi
+      echo "no CRLF line endings"
+
+  - id: exec-bits
+    desc: every tracked script and hook is committed executable
+    stage: commit
+    why: |
+      What runs on your machine is the working-tree mode; what everyone else
+      gets is the INDEX mode, and on some filesystems (exec-forcing mounts,
+      core.filemode off) the two silently disagree. A script committed 100644
+      fails with "Permission denied" on a normal clone — and git ignores a
+      non-executable hook without a word. Adjust the patterns to where your
+      repo keeps its scripts.
+    run: |
+      bad=0
+      while read -r mode _rest; do
+        f="${_rest##*$'\t'}"
+        if [ "$mode" != "100755" ]; then
+          echo "  $f is committed $mode (fix: git update-index --chmod=+x $f)"
+          bad=1
+        fi
+      done < <(git ls-files -s '*.sh' '*/hooks/pre-commit' '*/hooks/pre-push' '*/hooks/pre-receive')
+      [ "$bad" -eq 0 ] || exit 1
+      echo "all scripts and hooks are committed 100755"
+
+  - id: node-lockfile
+    desc: package-lock.json matches every package.json it records
+    stage: commit
+    why: |
+      A lockfile that has drifted from its manifest means everyone downstream
+      resolves something different from what you tested, and the next `npm ci`
+      anywhere refuses to install. Cheap to catch here, confusing to debug
+      anywhere else.
+      Read-only on purpose. Do NOT use `npm ci --dry-run` for this: under npm 9
+      it is not a dry run — it deletes node_modules and then fails (observed on
+      npm 9.2.0), and a gate check must never mutate the tree it checks. This
+      compares the dependency specs each package.json declares with the copy
+      npm recorded in package-lock.json, for the root and every workspace the
+      lockfile knows about. npm lockfiles only (lockfileVersion 2+); for yarn
+      or pnpm, run that tool's frozen-lockfile install in a throwaway worktree.
+    run: |
+      node - <<'EOF'
+      const fs = require("fs");
+      const path = require("path");
+      const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+      if (!lock.packages) {
+        console.log("package-lock.json has no `packages` map (lockfileVersion 1) — regenerate it with npm >= 7");
+        process.exit(1);
+      }
+      const fields = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+      const bad = [];
+      let checked = 0;
+      // The root ("") and each workspace are recorded under their own path;
+      // entries under node_modules/ are installed packages, not our manifests.
+      for (const [key, entry] of Object.entries(lock.packages)) {
+        if (key.split("/").includes("node_modules")) continue;
+        const manifest = path.join(key || ".", "package.json");
+        if (!fs.existsSync(manifest)) {
+          bad.push(`${manifest}: recorded in the lockfile but missing on disk`);
+          continue;
+        }
+        const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
+        checked++;
+        for (const field of fields) {
+          const want = pkg[field] || {}, got = entry[field] || {};
+          for (const name of new Set([...Object.keys(want), ...Object.keys(got)])) {
+            if (want[name] !== got[name]) {
+              bad.push(`${manifest} ${field}.${name}: package.json=${want[name] ?? "(absent)"} lockfile=${got[name] ?? "(absent)"}`);
+            }
+          }
+        }
+        if (key === "" && JSON.stringify(pkg.workspaces || []) !== JSON.stringify(entry.workspaces || [])) {
+          bad.push("root workspaces differ between package.json and the lockfile");
+        }
+      }
+      if (bad.length) {
+        bad.forEach((b) => console.log("  " + b));
+        console.log("lockfile is out of sync — run `npm install` and commit package-lock.json");
+        process.exit(1);
+      }
+      console.log(`package-lock.json matches ${checked} package.json file(s)`);
+      EOF
+
+  - id: typecheck
+    desc: TypeScript type check
+    stage: commit
+    probe: test -x node_modules/.bin/tsc
+    install: npm ci
+    mirrors: .github/workflows/ci.yml (test job, "npm run typecheck")
+    run: |
+      npm run typecheck
+
+  - id: secret-scan-staged
+    desc: no credential values in what this commit adds
+    stage: commit
+    tool: gitleaks
+    tool_version: "8.30.1"
+    version_cmd: gitleaks version
+    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    fetch_sha256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+    why: |
+      The cheapest moment to stop a credential is before it is a commit at all:
+      once committed, removing it means rewriting history, and once pushed, it
+      means rotating it. `--pre-commit --staged` scans exactly the staged diff,
+      so it is fast enough for every commit. Keys on the shape and entropy of
+      credential values, not identifier names. Allowlist synthetic test vectors
+      in .gitleaks.toml (gitleaks loads <repo>/.gitleaks.toml on its own) rather
+      than loosening a rule: an allowlist entry is reviewable, a loosened rule
+      is not.
+    fetch: |
+      d="$(mktemp -d)"
+      curl -fsSL --max-time 90 \
+        "https://github.com/gitleaks/gitleaks/releases/download/v${VF_TOOL_VERSION}/gitleaks_${VF_TOOL_VERSION}_linux_x64.tar.gz" \
+        -o "$d/gl.tgz"
+      tar xzf "$d/gl.tgz" -C "$d" gitleaks
+      mv "$d/gitleaks" "$VF_TOOL_DEST"
+      rm -rf "$d"
+    run: |
+      "$VF_TOOL" git --pre-commit --staged --redact --no-banner "$VF_ROOT"
+
+  # --- stage: push — the full bar -------------------------------------------
+
+  - id: test-unit
+    desc: unit tests, no broker needed
+    stage: push
+    probe: test -x node_modules/.bin/tsc
+    install: npm ci
+    mirrors: .github/workflows/ci.yml (test job, "npm run test:unit")
+    run: |
+      npm run test:unit
+
+  - id: test-integration
+    desc: integration tests against a live RabbitMQ with the management API
+    stage: push
+    skip_env: VF_SKIP_INTEGRATION
+    probe: |
+      node -e '
+        const e = process.env, base = e.AMQP_INTEGRATION_MANAGEMENT_URL || "http://127.0.0.1:15672";
+        const who = (e.AMQP_INTEGRATION_MANAGEMENT_USERNAME || "mcp") + String.fromCharCode(58) + (e.AMQP_INTEGRATION_MANAGEMENT_PASSWORD || "discovery");
+        fetch(base + "/api/overview", { headers: { authorization: "Basic " + Buffer.from(who).toString("base64") }, signal: AbortSignal.timeout(5000) })
+          .then((r) => r.json()).then((o) => {
+            if (String(o.rabbitmq_version).startsWith("4.")) process.exit(0);
+            console.error("broker reports RabbitMQ " + o.rabbitmq_version + "; this suite needs 4.x"); process.exit(1);
+          }).catch(() => { console.error("no RabbitMQ management API at " + base); process.exit(1); });'
+    install: "npm run docker:rabbitmq:up   (RabbitMQ 4.x on 127.0.0.1:5672, management on :15672, user mcp/discovery)"
+    timeout: 600
+    mirrors: .github/workflows/ci.yml (test job, "npm run test:integration" with the rabbitmq service)
+    why: |
+      The consumer, publisher, reconnect and least-privilege paths only mean
+      anything against a real broker; the unit suite's mock channel cannot
+      redeliver, close a channel, or refuse a permission. CI started
+      rabbitmq:4-management with user mcp/discovery for this. Here the probe
+      asks the management API on :15672 for the broker's version and requires
+      4.x; without such a broker the check SKIPs and blocks.
+
+      WHY 4.x AND NOT ANY BROKER. The suite pins RabbitMQ 4 behaviour, and 3.x
+      really differs: measured 2026-11-30 against 3.12.1, the poison-job test
+      failed because a quorum queue on 3.x adds requeue-rejects to
+      x-delivery-count, which the consumer then adds to its own count, so the
+      second delivery reported deliveryAttempt 3 instead of 2. A 3.x run is
+      therefore not CI's bar, and its failures are not this code's regressions;
+      the SKIP says so instead of a misleading FAIL. Running nodes on a 3.x
+      broker is a support question for docs/PROTOCOL.md, not for this gate. To push without a broker, type
+      VF_SKIP_INTEGRATION=1 git push and say so in the pull request.
+      AMQP_INTEGRATION_REQUIRE_MANAGEMENT=1 makes the least-privilege tests fail
+      rather than skip when the management API is unreachable, as CI did.
+    run: |
+      export AMQP_INTEGRATION_URL="${AMQP_INTEGRATION_URL:-amqp://mcp:discovery@127.0.0.1:5672}"
+      export AMQP_INTEGRATION_MANAGEMENT_URL="${AMQP_INTEGRATION_MANAGEMENT_URL:-http://127.0.0.1:15672}"
+      export AMQP_INTEGRATION_REQUIRE_MANAGEMENT=1
+      npm run test:integration
+
+  - id: pack
+    desc: the package packs, with the files it declares
+    stage: push
+    probe: test -x node_modules/.bin/tsc
+    install: npm ci
+    mirrors: .github/workflows/ci.yml (test job, "npm pack --dry-run")
+    run: |
+      npm run build >/dev/null
+      npm pack --dry-run
+
+  - id: release-preflight
+    desc: CHANGELOG has a section for package.json's version (date not required)
+    stage: push
+    mirrors: .github/workflows/ci.yml (test job, "Release preflight")
+    why: |
+      What a tag of this version would check, except the release date: the
+      CHANGELOG must already have a section for package.json's version. The
+      tag-time run in release.yml also requires the date.
+    run: |
+      node scripts/release-preflight.mjs "v$(node -p "require('./package.json').version")" --allow-undated
+
+  - id: vuln-scan
+    desc: no known-vulnerable npm dependencies at high or above
+    stage: push
+    skip_env: VF_SKIP_VULN_SCAN
+    why: |
+      npm's own advisory data, so there is nothing to install. NEEDS NETWORK:
+      `npm audit` asks the registry. `--no-offline` stops an offline npm config
+      from turning this into a pass that checked nothing; a disconnected run
+      fails loudly instead. If an advisory with no published fix blocks a push,
+      skip this one check for that push (VF_SKIP_VULN_SCAN=1 git push) and file
+      it, rather than --no-verify, which drops the whole bar.
+    run: |
+      npm audit --audit-level=high --no-offline
+
+  - id: outgoing-files
+    desc: no oversized, credential-bearing or output-laden files in any outgoing commit
+    stage: push
+    why: |
+      no-large-files reads the working tree, so a file added in one commit and
+      deleted in the next passes it and is published anyway. This reads every
+      file an outgoing commit adds or modifies (merges included, against their
+      first parent) and refuses three kinds:
+        * blobs over the limit — permanent in every clone once pushed;
+        * names that are the finding by themselves: .env and *.env (examples
+          exempt), private keys, keystores, .kdbx, .tfstate, .har and .pcap
+          captures, credentials*.json, .netrc, .git-credentials;
+        * Jupyter notebooks committed with cell outputs, which carry data,
+          tokens printed while debugging, and local paths.
+      Allow a reviewed path with an extended regex in .vibeforge/files-allow.
+    run: |
+      limit=$((5 * 1024 * 1024))
+      [ -s "$VF_OUTGOING" ] || { echo "no outgoing commits"; exit 0; }
+      dm=--diff-merges=first-parent
+      git log -1 --format= "$dm" HEAD >/dev/null 2>&1 || dm=-m
+      sens='(^|/)(\.env(\.[^/]+)?|[^/]+\.env|id_(rsa|dsa|ecdsa|ed25519)|[^/]+\.(pem|key|p12|pfx|jks|keystore|kdbx|ovpn|tfstate|har|pcap|pcapng)|credentials[^/]*\.json|service[-_]account[^/]*\.json|\.netrc|_netrc|\.pypirc|\.htpasswd|\.git-credentials)$'
+      safe='(^|/)(\.env\.(example|sample|template|dist|defaults?)|(example|sample|template)\.env|[^/]*\.pub)$'
+      allow() { [ -f .vibeforge/files-allow ] && grep -qE -f <(grep -vE '^[[:space:]]*(#|$)' .vibeforge/files-allow) <<<"$1"; }
+      bad=0
+      while IFS=$'\t' read -r meta path; do
+        set -- $meta; blob="$4"
+        [ "$2" = 160000 ] && continue                    # submodule gitlink
+        allow "$path" && continue
+        if grep -qE "$sens" <<<"$path" && ! grep -qE "$safe" <<<"$path"; then
+          echo "   credential-bearing file name: $path"; bad=1
+        fi
+        size="$(git cat-file -s "$blob")"
+        if [ "$size" -gt "$limit" ]; then echo "   $path is $size bytes (limit $limit)"; bad=1; fi
+        case "$path" in *.ipynb)
+          if [ "$(git cat-file -p "$blob" | grep -c '"outputs":')" -gt "$(git cat-file -p "$blob" | grep -cE '"outputs": *\[\]')" ]; then
+            echo "   notebook committed with outputs: $path (nbstripout, or jupyter nbconvert --clear-output)"; bad=1
+          fi ;;
+        esac
+      done < <(git log --no-walk=unsorted --stdin --raw --no-abbrev --no-renames --diff-filter=AM "$dm" --format= < "$VF_OUTGOING" | grep '^:' | sort -u)
+      [ "$bad" -eq 0 ] || { echo "these would be published by this push: remove them from the commits, or allow a reviewed path in .vibeforge/files-allow"; exit 1; }
+      echo "no oversized, credential-bearing or output-laden files in $(wc -l < "$VF_OUTGOING" | tr -d ' ') outgoing commit(s)"
+
+  - id: secret-scan-outgoing
+    desc: no credential values in any commit this push would publish
+    stage: push
+    tool: gitleaks
+    tool_version: "8.30.1"
+    version_cmd: gitleaks version
+    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    fetch_sha256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+    why: |
+      This is the check that matches what a push actually does. $VF_OUTGOING is
+      every commit the destination does not have yet — computed by the runner
+      from the refs git hands the pre-push hook, so `git push origin topic` is
+      gated on topic, not on whatever is checked out. Three passes over those
+      commits: their diffs; each merge replayed with --remerge-diff (git 2.36+,
+      --cc before), because no history scanner reads merge resolutions; and
+      their messages, which are not diffs. A finding here means the value is
+      about to become public: rotate it first, then rewrite the commit.
+    fetch: |
+      d="$(mktemp -d)"
+      curl -fsSL --max-time 90 \
+        "https://github.com/gitleaks/gitleaks/releases/download/v${VF_TOOL_VERSION}/gitleaks_${VF_TOOL_VERSION}_linux_x64.tar.gz" \
+        -o "$d/gl.tgz"
+      tar xzf "$d/gl.tgz" -C "$d" gitleaks
+      mv "$d/gitleaks" "$VF_TOOL_DEST"
+      rm -rf "$d"
+    run: |
+      n="$(wc -l < "$VF_OUTGOING" | tr -d ' ')"
+      [ "$n" -gt 0 ] || { echo "no outgoing commits"; exit 0; }
+      w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+      bad=0
+      # 1. diffs. gitleaks splits --log-opts on single spaces into git log
+      #    arguments, so the SHAs go in as one space-joined string, chunked.
+      split -l 1000 "$VF_OUTGOING" "$w/chunk."
+      for c in "$w"/chunk.*; do
+        "$VF_TOOL" git --redact --no-banner \
+          --log-opts "--no-walk $(paste -sd' ' "$c")" "$VF_ROOT" || bad=1
+      done
+      # 2. merge resolutions
+      md=--remerge-diff
+      git show --remerge-diff -s --format= HEAD >/dev/null 2>&1 || md=--cc
+      while read -r c; do
+        [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -gt 2 ] || continue
+        printf '=== merge %s\n' "$c"; git show "$md" -p --no-color --format= "$c"
+      done < "$VF_OUTGOING" > "$w/merges"
+      if [ -s "$w/merges" ]; then
+        "$VF_TOOL" stdin --redact --no-banner < "$w/merges" || { echo "in a merge resolution (see the === merge lines)"; bad=1; }
+      fi
+      # 3. commit messages
+      git log --no-walk=unsorted --stdin --format='=== commit %H%n%B' < "$VF_OUTGOING" > "$w/messages"
+      "$VF_TOOL" stdin --redact --no-banner < "$w/messages" || { echo "in a commit message"; bad=1; }
+      if [ "$bad" -ne 0 ]; then
+        echo "a credential is in a commit this push would publish: rotate it, then rewrite the commit"
+        exit 1
+      fi
+      echo "no credentials in $n outgoing commit(s), their merge resolutions, or their messages"
+
+  - id: secret-scan
+    desc: no credential values in the working tree
+    stage: push
+    tool: gitleaks
+    tool_version: "8.30.1"
+    version_cmd: gitleaks version
+    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    fetch_sha256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+    why: |
+      The tree as it is now, untracked files included — so it also catches a
+      credential sitting in a file that is about to be added. It cannot see a
+      value that was committed and then deleted, which is still published and
+      still live; secret-scan-outgoing covers that, and is the one to keep if
+      you keep only one. Pin the scanner: a ruleset that updates silently can
+      fail a build with no diff, or stop catching something.
+    fetch: |
+      d="$(mktemp -d)"
+      curl -fsSL --max-time 90 \
+        "https://github.com/gitleaks/gitleaks/releases/download/v${VF_TOOL_VERSION}/gitleaks_${VF_TOOL_VERSION}_linux_x64.tar.gz" \
+        -o "$d/gl.tgz"
+      tar xzf "$d/gl.tgz" -C "$d" gitleaks
+      mv "$d/gitleaks" "$VF_TOOL_DEST"
+      rm -rf "$d"
+    run: |
+      "$VF_TOOL" dir --redact --no-banner "$VF_ROOT"
+
+  - id: identity-check
+    desc: every identity in the outgoing commits may be published
+    stage: push
+    probe: test -r .vibeforge/allowed-identities
+    install: "create .vibeforge/allowed-identities: one extended regex per line, e.g. @users\.noreply\.github\.com$"
+    why: |
+      An author, committer, tagger or Co-authored-by email is published with the
+      commit and can never be taken back without rewriting history. The usual
+      accident is a commit made with an employer or client address on a
+      machine configured for work. GitHub's "block command line pushes that
+      expose my email" setting checks only the most recent commit of a push,
+      and only your own private address; this checks every outgoing commit
+      against the identities you decided may be public. The file holds
+      patterns for identities that are ALREADY public, so it publishes nothing.
+    run: |
+      allowed() { grep -qiE -f <(grep -vE '^[[:space:]]*(#|$)' .vibeforge/allowed-identities) <<<"$1"; }
+      bad=0
+      while read -r e; do
+        [ -n "$e" ] || continue
+        allowed "$e" || { echo "   not in .vibeforge/allowed-identities: $e"; bad=1; }
+      done < <(
+        while read -r c; do
+          git show -s --format='%ae%n%ce%n%(trailers:only,unfold)' "$c"
+        done < "$VF_OUTGOING" | grep -oE '[^<> :]+@[^<> ]+\.[A-Za-z]{2,}' | sort -u
+        while read -r t; do
+          [ "$(git cat-file -t "$t" 2>/dev/null)" = tag ] && git cat-file -p "$t" | sed -n 's/^tagger .*<\(.*\)>.*/\1/p'
+        done < "$VF_OUTGOING_TIPS"
+      )
+      [ "$bad" -eq 0 ] || { echo "fix the commit identity (git commit --amend --reset-author), or add a pattern if it is meant to be public"; exit 1; }
+      echo "every outgoing identity is allowed"
+
+  - id: leak-scan
+    desc: no private IPs, internal hostnames, UNC shares or home paths in what this push adds
+    stage: push
+    enforce: false
+    enforce_after: 2026-12-31
+    why: |
+      Internal topology is not a credential, so no secret scanner reports it:
+      an RFC 1918 or CGNAT address, a host under .lan/.internal/.corp/
+      .intranet/.localdomain/.home.arpa/.local, a \\server\share path, or a
+      C:\Users\<name> or /home/<name> path that names a real account. Each is a
+      map of where the code came from. Only ADDED lines of outgoing commits,
+      their merge resolutions and their messages are read. Documentation should
+      use the RFC 5737 ranges (192.0.2/24, 198.51.100/24, 203.0.113/24) and
+      example.com names, which never match. Suppress a reviewed line by adding
+      an extended regex for "path:line" to .vibeforge/leak-allow. Ships in
+      shadow mode: tune the allow file against real pushes, then promote.
+    run: |
+      w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+      [ -s "$VF_OUTGOING" ] || { echo "no outgoing commits"; exit 0; }
+      md=--remerge-diff
+      git show --remerge-diff -s --format= HEAD >/dev/null 2>&1 || md=--cc
+      while read -r c; do
+        git show -p -U0 --no-color --no-ext-diff --format='%n=== %H%n%B' "$c" \
+          | awk '/^=== /{f="(message)"; next} /^diff --/{f="(diff)"; next}
+                 /^\+\+\+ /{sub(/^\+\+\+ (b\/)?/,""); f=$0; next}
+                 f=="(message)"{print "(message):" $0; next} /^\+/{print f ":" substr($0,2)}'
+        if [ "$(git rev-list --parents -n 1 "$c" | wc -w)" -gt 2 ]; then
+          git show "$md" -p --no-color --format= "$c" \
+            | awk '/^\+\+\+ /{sub(/^\+\+\+ (b\/)?/,""); f=$0; next} /^\+/{print f " (merge):" substr($0,2)}'
+        fi
+      done < "$VF_OUTGOING" > "$w/added"
+      ip='(^|[^0-9.])(10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3})([^0-9.]|$)'
+      host='(^|[^A-Za-z0-9.-])[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.(lan|internal|intranet|corp|localdomain|home\.arpa|local)([^A-Za-z0-9.(-]|$)'
+      unc='\\\\[A-Za-z][A-Za-z0-9._-]{2,}\\[A-Za-z0-9$._-]{2,}'
+      home='([A-Za-z]:\\{1,2}Users\\{1,2}|(^|[^A-Za-z0-9._-])/(home|Users)/)[A-Za-z0-9._-]{2,}'
+      generic='host\.docker\.internal|cluster\.local|localhost\.localdomain|\\\\(server|localhost|wsl\$)\\|/(home|Users)/(user|username|runner|ubuntu|root|you|me|example|name)([^A-Za-z0-9._-]|$)|Users\\{1,2}([Uu]ser|[Uu]sername|USER|USERNAME|Public|Default|runneradmin)|(^|[^A-Za-z0-9_])(self|this|cls|obj|ctx|config|settings|super|threading|os|sys)\.(local|lan|internal|intranet|corp)'
+      # strip the conventions every repo shares, then look for what is left
+      sed -E "s#($generic)##g" "$w/added" | grep -E -e "$ip" -e "$host" -e "$unc" -e "$home" > "$w/hits" || true
+      if [ -f .vibeforge/leak-allow ]; then
+        grep -vE -f <(grep -vE '^[[:space:]]*(#|$)' .vibeforge/leak-allow) "$w/hits" > "$w/kept" || true
+      else cp "$w/hits" "$w/kept"; fi
+      if [ -s "$w/kept" ]; then
+        cut -c1-200 "$w/kept" | sed 's/^/   /'
+        echo "internal details in lines this push adds: replace them, or allow a reviewed line in .vibeforge/leak-allow"
+        exit 1
+      fi
+      echo "no internal addresses, hostnames, shares or home paths in $(wc -l < "$VF_OUTGOING" | tr -d ' ') outgoing commit(s)"
+
+  # --- stage: manual -----------------------------------------------------------
+
+  - id: secret-scan-history
+    desc: no credential values anywhere in git history, on any ref
+    stage: manual
+    tool: gitleaks
+    tool_version: "8.30.1"
+    version_cmd: gitleaks version
+    install: "go install github.com/gitleaks/gitleaks/v8@v8.30.1"
+    fetch_sha256: "88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509"
+    why: |
+      Every ref, every commit: what an attacker cloning the repo gets. Run it
+      when adopting the gate, after any incident, and before a repository is
+      made public (for that, the repo-publication-readiness skill goes further:
+      a mirror clone, so refs/pull/* are included, and a second scanner). No
+      --log-opts on purpose: gitleaks' default is `--full-history --all`, and
+      any --log-opts value would replace it. Merges and messages get their own
+      passes, as in secret-scan-outgoing. Slow on a large history, hence manual.
+    fetch: |
+      d="$(mktemp -d)"
+      curl -fsSL --max-time 90 \
+        "https://github.com/gitleaks/gitleaks/releases/download/v${VF_TOOL_VERSION}/gitleaks_${VF_TOOL_VERSION}_linux_x64.tar.gz" \
+        -o "$d/gl.tgz"
+      tar xzf "$d/gl.tgz" -C "$d" gitleaks
+      mv "$d/gitleaks" "$VF_TOOL_DEST"
+      rm -rf "$d"
+    run: |
+      w="$(mktemp -d)"; trap 'rm -rf "$w"' EXIT
+      bad=0
+      "$VF_TOOL" git --redact --no-banner "$VF_ROOT" || bad=1
+      md=--remerge-diff
+      git show --remerge-diff -s --format= HEAD >/dev/null 2>&1 || md=--cc
+      git rev-list --merges --all | while read -r c; do
+        printf '=== merge %s\n' "$c"; git show "$md" -p --no-color --format= "$c"
+      done > "$w/merges"
+      if [ -s "$w/merges" ]; then "$VF_TOOL" stdin --redact --no-banner < "$w/merges" || bad=1; fi
+      { git log --all --format='=== commit %H%n%B'
+        git for-each-ref refs/tags --format='=== tag %(refname)%0a%(contents)'; } > "$w/messages"
+      "$VF_TOOL" stdin --redact --no-banner < "$w/messages" || bad=1
+      [ "$bad" -eq 0 ] || { echo "credentials in history: rotate every one, then see the repo-publication-readiness skill"; exit 1; }
+      echo "no credentials in any ref's history, merge resolutions or messages"

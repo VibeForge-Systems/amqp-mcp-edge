@@ -18,14 +18,12 @@ shows.
 
 ## Before you open a pull request
 
-Run what CI runs:
-
-```bash
-npm run typecheck
-npm test
-npm run test:integration   # with a broker running
-npm pack --dry-run
-```
+There is no hosted CI. The repository's own merge bar, `.vibeforge/gate.sh` (declared in
+`.vibeforge/gates.yaml`), is the bar: `npm ci` arms git hooks that run its fast checks before each
+commit and the full bar before each push. The full bar includes the integration tests, so start a
+broker first (`npm run docker:rabbitmq:up`). Run it yourself with `npm run gate`, and
+`.vibeforge/gate.sh --explain <check>` says why a check exists. To push without a broker, skip that
+one check deliberately (`VF_SKIP_INTEGRATION=1 git push`) and say so in the pull request.
 
 ## What a change needs
 
