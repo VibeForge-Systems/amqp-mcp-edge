@@ -7,6 +7,11 @@ follows [Semantic Versioning](https://semver.org/). 0.1.0 is the first release.
 
 ## [Unreleased]
 
+## [0.1.0-rc.1] - 2026-12-05
+
+Release candidate for 0.1.0: a dry run of the release workflow, published as a GitHub prerelease only
+(npm publishing is not enabled for it). Its content is 0.1.0's, below.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added
