@@ -7,6 +7,21 @@ follows [Semantic Versioning](https://semver.org/). 0.1.0 is the first release.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-06
+
+A documentation release. The library's runtime dependencies and its wire contracts are unchanged
+from 0.1.0, and so is its code, apart from the version it reports: `edgeLibraryVersion`, which a
+node sends in `node.hello`, is now `0.1.1`. npm shows the README packed into the latest version, so
+this release is what updates the package page on npmjs.com.
+
+### Changed
+
+- README: the Installation section no longer says the package is unpublished. It now says how the
+  package is published (npm with provenance, and the tarball with its SHA-256 on each GitHub
+  Release), and the Release section no longer says npm publishing still has to be turned on.
+- `docs/RELEASE_POLICY.md`: the npm section now records that publishing is on, and that 0.1.0 was
+  published in `token` mode, instead of describing how to turn publishing on for a first release.
+
 ## [0.1.0] - 2026-11-30
 
 ### Added

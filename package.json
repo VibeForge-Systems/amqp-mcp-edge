@@ -1,6 +1,6 @@
 {
   "name": "@vibeforge-systems/amqp-mcp-edge",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Typed AMQP execution channel for MCP edge workers: versioned job and event contracts, RabbitMQ consumer and publisher primitives, and an in-memory test double",
   "author": "VibeForge Systems, Inc. (https://www.vibeforgesystems.com/)",
   "license": "MIT",
