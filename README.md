@@ -88,15 +88,18 @@ share a broker.
 
 ## Installation
 
-> **Not yet published to npm.** The first release will be published by the release workflow with
-> [npm provenance](https://docs.npmjs.com/generating-provenance-statements). Until then, build
-> from source (see [Development](#development)).
-
 ```bash
 npm install @vibeforge-systems/amqp-mcp-edge
 ```
 
 Requires **Node.js 22 or later**. The package is **ESM-only** and ships its own type declarations.
+
+The package is published on npm with a
+[provenance attestation](https://docs.npmjs.com/generating-provenance-statements), which
+`npm audit signatures` checks. Each
+[GitHub release](https://github.com/VibeForge-Systems/amqp-mcp-edge/releases) also carries the packed
+tarball and its SHA-256, for installs that pin an artifact instead of the registry. To work on
+unreleased code, build from source (see [Development](#development)).
 
 ---
 
@@ -529,7 +532,7 @@ src/
 A pushed `vX.Y.Z` tag runs [`.github/workflows/release.yml`](.github/workflows/release.yml):
 - it tests, builds and packs the package;
 - it publishes a GitHub Release with the tarball and its SHA-256;
-- it publishes that same tarball to npm with provenance, but only once npm publishing is turned on.
+- it publishes that same tarball to npm with provenance.
 
 Before tagging, run the same checks locally:
 

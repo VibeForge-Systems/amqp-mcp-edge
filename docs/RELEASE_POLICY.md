@@ -47,14 +47,15 @@ A release is a version tag. Pushing `vX.Y.Z` (or `vX.Y.Z-<prerelease>`) runs
    the tarball `vibeforge-systems-amqp-mcp-edge-X.Y.Z.tgz` and its `.sha256`. A version with a
    prerelease part is marked as a prerelease. This is the only job that can write to the
    repository;
-4. **publishes the same tarball to npm**, if publishing is turned on. It downloads the tarball from
+4. **publishes the same tarball to npm** (see [npm publishing](#npm-publishing)). It downloads the tarball from
    the release, checks its SHA-256 and that it holds this package at this version, and runs
    `npm publish <tarball> --provenance --access public`. A prerelease goes to the `next`
    dist-tag; any other version goes to `latest`. A version already on npm is left alone.
 
 Steps for the maintainer:
 
-1. Update the `package.json` version, and move the notable entries from `Unreleased` to a
+1. Update the version in `package.json` and in `src/version.ts` (a unit test keeps the two
+   equal), and move the notable entries from `Unreleased` to a
    `## [X.Y.Z] - YYYY-MM-DD` section of `CHANGELOG.md`, in a pull request.
 2. After it merges, tag the merge commit and push the tag:
    `git tag -a vX.Y.Z -m vX.Y.Z <commit> && git push origin vX.Y.Z`.
@@ -62,23 +63,24 @@ Steps for the maintainer:
    shows the provenance. `npm audit signatures` verifies it from a project that installs the
    package.
 
-### Turning on npm publishing
+### npm publishing
 
-Publishing to npm is off until the repository variable `NPM_PUBLISH` is set. Until then the npm
-job is skipped, and the run summary says so. An npm version cannot be taken back, so first
-create the GitHub environment `npm` (Settings > Environments) and add a required reviewer to it:
-the npm job runs in that environment, so every publish then waits for approval.
+Publishing to npm is on: 0.1.0 was published by the release workflow in `token` mode. The
+repository variable `NPM_PUBLISH` turns it on and chooses the mode. While the variable is unset,
+the npm job is skipped and the run summary says so. An npm version cannot be taken back, so the
+npm job runs in the GitHub environment `npm` (Settings > Environments), which should have a
+required reviewer: every publish then waits for approval.
 
-Choose one mode:
+The two modes:
 
 - **`NPM_PUBLISH=token`**. Store an npm granular access token as the secret `NPM_TOKEN` of the
   `npm` environment. The token needs read and write access to the `@vibeforge-systems` scope (or to
   this package), and it must bypass two-factor authentication, because a workflow cannot answer
   a 2FA prompt. The job fails
   if the secret is missing. Provenance is signed with the job's OIDC token. The first release
-  needs this mode: npm configures trusted publishing in a package's settings, so the package must
-  exist first.
-- **`NPM_PUBLISH=trusted`** (preferred once the package exists). This mode stores no secret. In
+  had to use this mode: npm configures trusted publishing in a package's settings, so the package
+  must exist first.
+- **`NPM_PUBLISH=trusted`** (preferred, now that the package exists). This mode stores no secret. In
   the package's settings on npmjs.com (Settings > Trusted publishing), add a GitHub Actions
   trusted publisher with:
   - organization `VibeForge-Systems`;
