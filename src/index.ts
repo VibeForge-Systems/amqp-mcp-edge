@@ -97,7 +97,12 @@ export {
 } from './contracts/index.js';
 
 export type { EdgeJobConsumerOptions, EdgeJobHandler, JobDeliveryContext } from './consumer/index.js';
-export { EdgeJobConsumer, EdgeStaleDeliveryError, maxHandlerErrorDescriptionLength } from './consumer/index.js';
+export {
+  EdgeJobConsumer,
+  EdgeStaleDeliveryError,
+  maxHandlerErrorDescriptionLength,
+  rabbitmq3QuorumWarningCode,
+} from './consumer/index.js';
 export { EdgeEventPublisher, EdgePublishError } from './publisher/index.js';
 
 export type { EdgeChannel } from './connection/index.js';

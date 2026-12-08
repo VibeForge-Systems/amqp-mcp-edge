@@ -36,6 +36,7 @@ import {
   parsePackageInstallJob,
   parseToolJob,
   parseToolResultOutput,
+  rabbitmq3QuorumWarningCode,
   resolveConfig,
   resolveUserId,
   sanitizeRoutingSegment,
@@ -144,6 +145,9 @@ class FakeConsumerChannel extends EventEmitter {
 
   // Acks and nacks in order, shared with a fake publisher when a test wants the interleaving.
   public readonly settlements: string[] = [];
+
+  /** Where amqplib keeps what the broker said about itself when the connection opened. */
+  public connection?: { serverProperties: Record<string, string> };
 
   private consumeHandler?: (message: FakeDelivery | null) => void;
 
@@ -2224,4 +2228,146 @@ test('the mock channel reports both components in each health snapshot', async (
 
   await mock.close();
   assert.equal((await mock.publisher.health()).consumerActive, false);
+});
+
+// ─── RabbitMQ 4.x floor: one warning on 3.x with a quorum queue ─────────────
+
+function brokerChannel(version?: string, product = 'RabbitMQ'): FakeConsumerChannel {
+  const channel = new FakeConsumerChannel();
+  if (version !== undefined) {
+    channel.connection = { serverProperties: { product, version, platform: 'Erlang/OTP', host: 'rabbit', information: '' } };
+  }
+  return channel;
+}
+
+// Collects this library's broker warnings. process.emitWarning delivers on the next tick.
+function captureBrokerWarnings() {
+  const warnings: Array<Error & { code?: string }> = [];
+  const listener = (warning: Error & { code?: string }) => {
+    if (warning.code === rabbitmq3QuorumWarningCode) {
+      warnings.push(warning);
+    }
+  };
+  process.on('warning', listener);
+  return { warnings, stop: () => process.off('warning', listener) };
+}
+
+const quorumQueueOptions = { durable: true, arguments: { 'x-queue-type': 'quorum' } };
+
+test('on RabbitMQ 3.x, a consumer that declares a quorum queue warns once at startup, and still subscribes', async () => {
+  const captured = captureBrokerWarnings();
+  try {
+    const channel = brokerChannel('3.12.14');
+    const connectionManager = new FakeConsumerConnectionManager(channel);
+    const consumer = new EdgeJobConsumer(
+      { amqpUrl: 'amqp://broker.example.com', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', consumerQueueOptions: quorumQueueOptions },
+      connectionManager as never,
+    );
+    const handled: Array<number | undefined> = [];
+    consumer.onJob(async (_job, delivery) => {
+      handled.push(delivery.deliveryAttempt);
+      await consumer.ack(delivery);
+    });
+
+    await consumer.start();
+    await settle();
+    // It warned, and it did not refuse: the queue is declared and consumed.
+    assert.equal(captured.warnings.length, 1);
+    const [warning] = captured.warnings;
+    assert.equal(warning?.name, 'EdgeBrokerWarning');
+    assert.match(warning?.message ?? '', /RabbitMQ 3\.12\.14/);
+    assert.match(warning?.message ?? '', /supports RabbitMQ 4\.x/);
+    assert.match(warning?.message ?? '', /'mcp\.edge\.consumer\.site-a\.node-1' is a quorum queue \(it is declared with x-queue-type quorum\)/);
+    assert.match(warning?.message ?? '', /counts each requeue twice/);
+    assert.ok(channel.calls.includes(`consume ${nodeQueueName}`));
+    const health = await consumer.health();
+    assert.equal(health.consumerActive, true);
+    assert.equal(health.details?.brokerVersion, '3.12.14');
+
+    // Once per consumer: not again for a job carrying x-delivery-count, nor after a reconnect to 3.x.
+    channel.emitMessage(jobDelivery(1, true, createExecutionJob(), { 'x-delivery-count': 1 }));
+    await settle();
+    const next = await connectionManager.triggerReconnect();
+    next.connection = channel.connection;
+    await settle();
+    assert.deepEqual(handled, [2]);
+    assert.equal(captured.warnings.length, 1);
+    await consumer.stop();
+  } finally {
+    captured.stop();
+  }
+});
+
+test('on RabbitMQ 3.x in passive mode, the first job with x-delivery-count shows a quorum queue: one warning, and the job still runs', async () => {
+  const captured = captureBrokerWarnings();
+  try {
+    const channel = brokerChannel('3.12.14');
+    const consumer = new EdgeJobConsumer({ ...passiveConfig, runtimeConsumerVersion: '0.1.0' }, new FakeConsumerConnectionManager(channel) as never);
+    const handled: string[] = [];
+    consumer.onJob(async (job, delivery) => {
+      handled.push(job.payload.jobId);
+      await consumer.ack(delivery);
+    });
+
+    // A passive declare does not return the queue's type, so startup cannot tell.
+    await consumer.start();
+    await settle();
+    assert.equal(captured.warnings.length, 0);
+
+    // A first delivery carries no count on any queue type.
+    channel.emitMessage(jobDelivery(1, false));
+    await settle();
+    assert.equal(captured.warnings.length, 0);
+
+    // Only a quorum queue sets x-delivery-count.
+    const second = createExecutionJob({ messageId: 'job-message-2', payload: { ...createExecutionJob().payload, jobId: 'job-2', attemptId: 'attempt-2' } });
+    channel.emitMessage(jobDelivery(2, true, second, { 'x-delivery-count': 1 }));
+    await settle();
+    assert.equal(captured.warnings.length, 1);
+    assert.match(captured.warnings[0]?.message ?? '', /a job arrived with x-delivery-count, which only a quorum queue sets/);
+
+    const third = createExecutionJob({ messageId: 'job-message-3', payload: { ...createExecutionJob().payload, jobId: 'job-3', attemptId: 'attempt-3' } });
+    channel.emitMessage(jobDelivery(3, true, third, { 'x-delivery-count': 2 }));
+    await settle();
+    assert.equal(captured.warnings.length, 1);
+    assert.deepEqual(handled, ['job-1', 'job-2', 'job-3']);
+    assert.deepEqual(channel.settlements, ['ack 1', 'ack 2', 'ack 3']);
+    await consumer.stop();
+  } finally {
+    captured.stop();
+  }
+});
+
+test('the consumer does not warn on RabbitMQ 4.x, for a classic queue on 3.x, or when the broker is unknown', async () => {
+  const captured = captureBrokerWarnings();
+  try {
+    const cases: Array<{ channel: FakeConsumerChannel; queueOptions?: typeof quorumQueueOptions | { durable: boolean; arguments?: Record<string, string> }; brokerVersion?: string }> = [
+      // 4.x with a quorum queue, which sets x-delivery-count for a delivery whose channel closed.
+      { channel: brokerChannel('4.4.1'), queueOptions: quorumQueueOptions, brokerVersion: '4.4.1' },
+      // 3.x with a classic queue, declared with the default type or by name.
+      { channel: brokerChannel('3.12.14'), brokerVersion: '3.12.14' },
+      { channel: brokerChannel('3.12.14'), queueOptions: { durable: true, arguments: { 'x-queue-type': 'classic' } }, brokerVersion: '3.12.14' },
+      // Another broker product reporting a 3.x version, and a broker that sends no server properties.
+      { channel: brokerChannel('3.0.0', 'OtherMQ'), queueOptions: quorumQueueOptions, brokerVersion: '3.0.0' },
+      { channel: brokerChannel(), queueOptions: quorumQueueOptions },
+    ];
+
+    for (const { channel, queueOptions, brokerVersion } of cases) {
+      const consumer = new EdgeJobConsumer(
+        { amqpUrl: 'amqp://broker.example.com', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', ...(queueOptions ? { consumerQueueOptions: queueOptions } : {}) },
+        new FakeConsumerConnectionManager(channel) as never,
+      );
+      consumer.onJob(async (_job, delivery) => consumer.ack(delivery));
+      await consumer.start();
+      channel.emitMessage(jobDelivery(1, true, createExecutionJob(), brokerVersion?.startsWith('4.') ? { 'x-delivery-count': 2 } : {}));
+      await settle();
+      assert.equal((await consumer.health()).details?.brokerVersion, brokerVersion);
+      assert.deepEqual(channel.settlements, ['ack 1']);
+      await consumer.stop();
+    }
+
+    assert.equal(captured.warnings.length, 0);
+  } finally {
+    captured.stop();
+  }
 });

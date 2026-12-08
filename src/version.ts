@@ -5,4 +5,4 @@ export const edgeLibraryName = '@vibeforge-systems/amqp-mcp-edge';
  * The version of this library. A unit test keeps it equal to `version` in package.json, so bump
  * both together.
  */
-export const edgeLibraryVersion = '0.1.1';
+export const edgeLibraryVersion = '0.2.0';
