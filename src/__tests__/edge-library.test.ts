@@ -2260,7 +2260,7 @@ test('on RabbitMQ 3.x, a consumer that declares a quorum queue warns once at sta
     const channel = brokerChannel('3.12.14');
     const connectionManager = new FakeConsumerConnectionManager(channel);
     const consumer = new EdgeJobConsumer(
-      { amqpUrl: 'amqp://test.local', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', consumerQueueOptions: quorumQueueOptions },
+      { amqpUrl: 'amqp://broker.example.com', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', consumerQueueOptions: quorumQueueOptions },
       connectionManager as never,
     );
     const handled: Array<number | undefined> = [];
@@ -2354,7 +2354,7 @@ test('the consumer does not warn on RabbitMQ 4.x, for a classic queue on 3.x, or
 
     for (const { channel, queueOptions, brokerVersion } of cases) {
       const consumer = new EdgeJobConsumer(
-        { amqpUrl: 'amqp://test.local', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', ...(queueOptions ? { consumerQueueOptions: queueOptions } : {}) },
+        { amqpUrl: 'amqp://broker.example.com', siteId: 'site-a', nodeId: 'node-1', runtimeConsumerVersion: '0.1.0', ...(queueOptions ? { consumerQueueOptions: queueOptions } : {}) },
         new FakeConsumerConnectionManager(channel) as never,
       );
       consumer.onJob(async (_job, delivery) => consumer.ack(delivery));
