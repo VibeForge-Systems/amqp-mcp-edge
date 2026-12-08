@@ -7,6 +7,40 @@ follows [Semantic Versioning](https://semver.org/). 0.1.0 is the first release.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-08
+
+RabbitMQ 4.x is now the supported broker floor. This is a minor release because a node can log
+something it did not log before: on a RabbitMQ 3.x broker with a quorum node queue, the consumer
+emits one warning. It never refuses to connect. The wire contracts are unchanged; nodes report
+`0.2.0` as `edgeLibraryVersion` in `node.hello` and as the `channelVersion` of the failure events
+the library publishes.
+
+### Added
+
+- **The consumer reads the broker's version** from the server properties the broker sends when the
+  connection opens (amqplib's `channel.connection.serverProperties`), with no management API. Its
+  `health()` reports it as `details.brokerVersion`, for example `4.4.1`.
+- **One warning on RabbitMQ 3.x with a quorum queue.** On 3.x a quorum queue also counts a requeue
+  in `x-delivery-count`, and the consumer adds its own count of requeues to that, so
+  `deliveryAttempt` counts each requeue twice: the second delivery of a job reports 3 (measured on
+  3.12.1 and 3.12.14). With `maxDeliveryAttempts` above 2, a job whose handler keeps throwing is
+  then dead-lettered early. When the broker reports RabbitMQ 3.x, the consumer emits a
+  process warning (`process.on('warning')`) of type `EdgeBrokerWarning` with code
+  `AMQP_MCP_EDGE_RABBITMQ_3_QUORUM_QUEUE`, exported as `rabbitmq3QuorumWarningCode`, at most once
+  per consumer, and keeps running. It knows the queue is a quorum queue:
+  - in declare mode, at startup, when `consumerQueueOptions.arguments['x-queue-type']` is
+    `'quorum'`;
+  - in passive mode, when the first job arrives with an `x-delivery-count` header, which only a
+    quorum queue sets. A passive declare does not return a queue's arguments, so startup cannot
+    tell. That job is the first one whose count can be wrong.
+
+  Classic queues count correctly on 3.x and get no warning.
+
+### Changed
+
+- README and `docs/PROTOCOL.md` (new section Broker Requirements) state that RabbitMQ 4.x is the
+  supported floor and 3.x, end of life upstream, is not supported, and describe the warning.
+
 ## [0.1.1] - 2026-12-06
 
 A documentation release. The library's runtime dependencies and its wire contracts are unchanged
