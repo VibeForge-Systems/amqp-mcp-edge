@@ -57,6 +57,8 @@ export interface EdgeJobConsumerOptions {
 interface Subscription {
   id: number;
   channel: Channel;
+  // What the broker this subscription's connection reached said about itself.
+  broker: BrokerIdentity;
   consumerTag?: string;
   ended: boolean;
   onChannelClose: () => void;
@@ -74,6 +76,42 @@ const maxTrackedAttempts = 10_000;
 
 /** The most characters of an opted-in error description a failure event carries. */
 export const maxHandlerErrorDescriptionLength = 1000;
+
+/**
+ * The `code` of the process warning (`process.on('warning', ...)`) a consumer emits, at most once,
+ * when the broker reports RabbitMQ 3.x and the node's queue is a quorum queue. RabbitMQ 4.x is the
+ * supported floor: on 3.x a quorum queue also counts a requeue in `x-delivery-count`, so
+ * `deliveryAttempt` counts each requeue twice. The consumer keeps running.
+ */
+export const rabbitmq3QuorumWarningCode = 'AMQP_MCP_EDGE_RABBITMQ_3_QUORUM_QUEUE';
+
+/** What the broker said about itself when the connection opened (AMQP `connection.start`). */
+interface BrokerIdentity {
+  /** The broker's `version` server property, such as `4.4.1`. */
+  version?: string;
+  /** True when the broker reports `product` RabbitMQ with a 3.x `version`. */
+  rabbitmq3: boolean;
+}
+
+// amqplib keeps the server properties on the connection each channel belongs to. Reading them
+// never throws: a broker that sends none, or a channel without a connection, is treated as unknown.
+function readBrokerIdentity(channel: Channel): BrokerIdentity {
+  const properties = (channel as { connection?: { serverProperties?: unknown } } | undefined)?.connection?.serverProperties;
+  const product = (properties as { product?: unknown } | undefined)?.product;
+  const version = (properties as { version?: unknown } | undefined)?.version;
+
+  if (typeof version !== 'string') {
+    return { rabbitmq3: false };
+  }
+
+  return { version, rabbitmq3: product === 'RabbitMQ' && /^3\./.test(version) };
+}
+
+// The broker's own count of earlier deliveries, which only a quorum queue sets.
+function brokerDeliveryCount(message: ConsumeMessage): number {
+  const count = message.properties.headers?.['x-delivery-count'];
+  return typeof count === 'number' && Number.isSafeInteger(count) && count > 0 ? count : 0;
+}
 
 // An error's class name is sent only when it looks like one, so a name cannot carry other text.
 const errorNamePattern = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -210,6 +248,10 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
 
   private topologyError?: EdgeTopologyError;
 
+  private brokerVersion?: string;
+
+  private rabbitmq3QuorumWarned = false;
+
   public constructor(
     config: EdgeChannelConfig,
     connectionManager: EdgeChannelConnectionManager,
@@ -317,6 +359,7 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
         ...(this.brokerCancellations > 0 ? { brokerCancellations: this.brokerCancellations } : {}),
         ...(this.lastResubscribeError ? { lastResubscribeError: this.lastResubscribeError } : {}),
         ...(this.topologyError ? { topologyError: this.topologyError.message } : {}),
+        ...(this.brokerVersion ? { brokerVersion: this.brokerVersion } : {}),
         ...(this.failureReportErrors > 0
           ? { failureReportErrors: this.failureReportErrors, lastFailureReportError: this.lastFailureReportError }
           : {}),
@@ -409,6 +452,15 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
     }
 
     const channel = await this.connectionManager.getConsumerChannel();
+    const broker = readBrokerIdentity(channel);
+    this.brokerVersion = broker.version;
+
+    // In declare mode the node declares its queue, so its configured type is the queue's type.
+    // A passive declare does not return a queue's arguments, so in passive mode the queue shows it
+    // is a quorum queue only when a job arrives with x-delivery-count (handleMessage).
+    if (broker.rabbitmq3 && this.config.topologyMode === 'declare' && this.configuredQueueType() === 'quorum') {
+      this.warnRabbitmq3Quorum(broker.version, queueName, 'it is declared with x-queue-type quorum');
+    }
 
     if (this.config.topologyMode === 'declare') {
       await this.declareTopology(channel, queueName);
@@ -420,6 +472,7 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
     const subscription: Subscription = {
       id: this.subscriptionCount,
       channel,
+      broker,
       ended: false,
       // A channel that closes ends its subscription: the broker returns the unacked jobs to the
       // queue, and their delivery tags mean nothing on any other channel.
@@ -518,6 +571,14 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
       return;
     }
 
+    if (subscription.broker.rabbitmq3 && brokerDeliveryCount(message) > 0) {
+      this.warnRabbitmq3Quorum(
+        subscription.broker.version,
+        buildConsumerQueueName(this.config),
+        'a job arrived with x-delivery-count, which only a quorum queue sets',
+      );
+    }
+
     // An invalid message is dead-lettered on the channel it arrived on. If that channel has just
     // closed, amqplib throws, and the broker delivers the message again.
     const reject = () => {
@@ -604,13 +665,37 @@ export class EdgeJobConsumer implements EdgeJobConsumer {
   }
 
   private countDeliveryAttempt(message: ConsumeMessage, attemptKey: string): number {
-    const brokerCount = message.properties.headers?.['x-delivery-count'];
-    const brokerReturns = typeof brokerCount === 'number' && Number.isSafeInteger(brokerCount) && brokerCount > 0 ? brokerCount : 0;
-    const counted = 1 + brokerReturns + (this.requeueCounts.get(attemptKey) ?? 0);
+    const counted = 1 + brokerDeliveryCount(message) + (this.requeueCounts.get(attemptKey) ?? 0);
 
     // A redelivered job this process has no count for was delivered at least once before: to an
     // earlier run of the node, or on a connection that dropped.
     return message.fields.redelivered ? Math.max(2, counted) : counted;
+  }
+
+  private configuredQueueType(): unknown {
+    const queueArguments: unknown = this.config.consumerQueueOptions?.arguments;
+    return (queueArguments as Record<string, unknown> | undefined)?.['x-queue-type'];
+  }
+
+  /**
+   * RabbitMQ 3.x with a quorum queue: logged once per consumer, as a process warning, and never a
+   * reason to stop. A 3.x quorum queue raises x-delivery-count on a requeue as well, and the
+   * consumer adds its own count of requeues to that, so each requeue is counted twice.
+   */
+  private warnRabbitmq3Quorum(version: string | undefined, queueName: string, evidence: string): void {
+    if (this.rabbitmq3QuorumWarned) {
+      return;
+    }
+
+    this.rabbitmq3QuorumWarned = true;
+    process.emitWarning(
+      `The broker is RabbitMQ ${version ?? '3.x'}, and this library supports RabbitMQ 4.x and later. ` +
+        `Queue '${queueName}' is a quorum queue (${evidence}). On RabbitMQ 3.x a quorum queue also counts a requeue in ` +
+        'x-delivery-count, so deliveryAttempt counts each requeue twice: the second delivery of a job reports 3. With ' +
+        `maxDeliveryAttempts above 2 (this consumer's is ${this.config.maxDeliveryAttempts}), a job whose handler keeps ` +
+        'throwing is dead-lettered early. The consumer keeps running. Upgrade the broker to RabbitMQ 4.x.',
+      { type: 'EdgeBrokerWarning', code: rabbitmq3QuorumWarningCode },
+    );
   }
 
   private countRequeue(attemptKey: string): void {

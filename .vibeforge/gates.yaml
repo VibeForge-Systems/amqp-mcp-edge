@@ -238,8 +238,9 @@ checks:
       x-delivery-count, which the consumer then adds to its own count, so the
       second delivery reported deliveryAttempt 3 instead of 2. A 3.x run is
       therefore not CI's bar, and its failures are not this code's regressions;
-      the SKIP says so instead of a misleading FAIL. Running nodes on a 3.x
-      broker is a support question for docs/PROTOCOL.md, not for this gate. To push without a broker, type
+      the SKIP says so instead of a misleading FAIL. RabbitMQ 4.x is also the
+      library's supported floor (docs/PROTOCOL.md, Broker Requirements): on 3.x
+      a quorum-queue node logs a warning instead. To push without a broker, type
       VF_SKIP_INTEGRATION=1 git push and say so in the pull request.
       AMQP_INTEGRATION_REQUIRE_MANAGEMENT=1 makes the least-privilege tests fail
       rather than skip when the management API is unreachable, as CI did.

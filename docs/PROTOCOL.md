@@ -469,6 +469,10 @@ adds that count, and the queue's `x-delivery-limit` dead-letters a job that keep
 node (reason `delivery_limit`), a case the consumer cannot catch. Declare node queues as quorum
 queues with a small `x-delivery-limit`, such as 5, for that protection.
 
+This counting needs RabbitMQ 4.x. On RabbitMQ 3.x a quorum queue also raises `x-delivery-count`
+when a job is rejected with `requeue: true`, so each requeue is counted twice (see
+[Broker Requirements](#broker-requirements)).
+
 ## Timestamp Format
 
 These fields hold timestamps:
@@ -547,6 +551,33 @@ before the confirm (`'channel-closed'`), or when no confirm arrives within `conf
 - **An event no binding matches is confirmed and dropped.** The library does not publish with
   `mandatory`, so the platform binds its event queues before any node starts (see
   [Broker Topology](#broker-topology)).
+
+## Broker Requirements
+
+**RabbitMQ 4.x is the supported floor.** RabbitMQ 3.x, end of life upstream, is not supported. The
+library's integration suite and the merge bar run on RabbitMQ 4.x.
+
+What differs on 3.x: a quorum queue also raises `x-delivery-count` when a job is rejected with
+`requeue: true`, and the consumer adds its own count of requeues to that (see
+[Delivery Attempts](#delivery-attempts)). Each requeue is then counted twice: the second delivery
+of a job reports `deliveryAttempt` 3. With `maxDeliveryAttempts` above 2, a job whose handler keeps
+throwing is dead-lettered early: with 3, after 2 deliveries. Measured on RabbitMQ 3.12.1 and
+3.12.14. Classic queues never set `x-delivery-count`, so they count correctly on 3.x, but they are
+not tested there.
+
+A node is never refused on 3.x. The consumer reads the broker's `product` and `version` from the
+server properties the broker sends when the connection opens, and reports the version in
+`health()` as `details.brokerVersion`. When the broker is RabbitMQ 3.x and the node's queue is a
+quorum queue, it emits one process warning, of type `EdgeBrokerWarning` with code
+`AMQP_MCP_EDGE_RABBITMQ_3_QUORUM_QUEUE`, and keeps running. It knows the queue is a quorum queue:
+
+- in declare mode, at startup, when the queue it declares has `x-queue-type: quorum`;
+- in passive mode, when the first job arrives with an `x-delivery-count` header, which only a
+  quorum queue sets. A passive declare returns a queue's message and consumer counts, not its
+  arguments, so a passive-mode node cannot tell its queue's type at startup. That job is the
+  first one whose count can be wrong.
+
+The warning is emitted at most once per consumer. Upgrade the broker to RabbitMQ 4.x.
 
 ## Broker Topology
 

@@ -94,6 +94,16 @@ npm install @vibeforge-systems/amqp-mcp-edge
 
 Requires **Node.js 22 or later**. The package is **ESM-only** and ships its own type declarations.
 
+The broker is **RabbitMQ 4.x**, the supported floor. RabbitMQ 3.x, end of life upstream, is not
+supported. On 3.x a quorum queue counts each requeue twice in `deliveryAttempt`, so with
+`maxDeliveryAttempts` above 2 a job whose handler keeps throwing is dead-lettered early. A node
+still connects to a 3.x broker. When its queue is a quorum queue, the consumer emits one process
+warning (type `EdgeBrokerWarning`, code `AMQP_MCP_EDGE_RABBITMQ_3_QUORUM_QUEUE`, exported as
+`rabbitmq3QuorumWarningCode`) and keeps running. In declare mode it warns at startup. In passive
+mode it warns when the first job arrives with `x-delivery-count`, because a passive declare does
+not return a queue's type. Classic queues count correctly on 3.x, but are not tested there. See
+[Broker requirements](docs/PROTOCOL.md#broker-requirements).
+
 The package is published on npm with a
 [provenance attestation](https://docs.npmjs.com/generating-provenance-statements), which
 `npm audit signatures` checks. Each
@@ -240,7 +250,8 @@ a broker you own.
   before the first publish. Both snapshots also carry the connection's `details`: the reconnect
   state, `consumerChannelReopens`, `publisherChannelReopens` and the last broker error on a
   channel (`lastChannelError`). The consumer adds `discardedDeliveries`, the deliveries dropped
-  because their subscription ended, and `brokerCancellations`.
+  because their subscription ended, `brokerCancellations`, and `brokerVersion`, the version the
+  broker reported when the connection opened.
 
 ---
 
@@ -395,6 +406,7 @@ runtime still has gaps that matter for production use. They will be closed befor
 | Node.js | >= 22 |
 | npm | >= 10 |
 | Docker | For integration tests (optional) |
+| RabbitMQ | 4.x, for integration tests (`npm run docker:rabbitmq:up` starts one) |
 
 ### Getting started
 
@@ -464,6 +476,9 @@ The integration suite covers:
 - A handler that always throws, on a classic and on a quorum queue: the job is delivered
   `maxDeliveryAttempts` times, reported as `DELIVERY_ATTEMPTS_EXHAUSTED`, and dead-lettered, and
   the job queued behind it runs
+- The RabbitMQ 4.x floor: a declare-mode consumer of a quorum queue reports the broker's 4.x
+  version, counts a requeue once, and emits no RabbitMQ 3.x warning; no test in the suite may emit
+  one
 - Passive topology: a missing queue or events exchange fails startup with an `EdgeTopologyError`,
   creates nothing, and leaves no reconnect loop running
 - Least privilege: a passive-mode worker whose user has configure `^$`, read on its own queue and

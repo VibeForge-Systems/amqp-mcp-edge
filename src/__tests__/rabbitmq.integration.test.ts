@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 
 import { connect } from 'amqplib';
 import type { Channel, ChannelModel, ConsumeMessage } from 'amqplib';
@@ -22,10 +22,12 @@ import {
   EdgePublishError,
   EdgeStaleDeliveryError,
   EdgeTopologyError,
+  type EdgeChannel,
   type JobDeliveryContext,
   packageInstallResultOutputSchema,
   parseEventRoutingKey,
   parsePackageInstallJob,
+  rabbitmq3QuorumWarningCode,
   validateEnvelope,
 } from '../index.js';
 import {
@@ -37,6 +39,18 @@ import {
   createProgressMessage,
   createResultMessage,
 } from './fixtures.js';
+
+// RabbitMQ 4.x is this library's floor, and the merge bar runs this suite on 4.x. The consumer warns
+// only on RabbitMQ 3.x with a quorum queue, so no test in this file may produce that warning.
+const brokerWarnings: string[] = [];
+process.on('warning', (warning: Error & { code?: string }) => {
+  if (warning.code === rabbitmq3QuorumWarningCode) {
+    brokerWarnings.push(warning.message);
+  }
+});
+after(() => {
+  assert.deepEqual(brokerWarnings, [], 'the consumer warned about RabbitMQ 3.x on this suite\'s broker');
+});
 
 const candidateAmqpUrls = [
   process.env.AMQP_INTEGRATION_URL,
@@ -1387,8 +1401,80 @@ for (const queueType of ['classic', 'quorum'] as const) {
     const health = await edgeChannel.consumer.health();
     assert.equal(health.details?.pendingDeliveries, 0);
     assert.equal(health.details?.failureReportErrors, undefined);
+    // RabbitMQ 4.x counts each requeue once, so there is nothing to warn about.
+    assert.match(String(health.details?.brokerVersion), /^4\./);
+    assert.deepEqual(brokerWarnings, []);
   });
 }
+
+test('RabbitMQ 4.x floor: a consumer that declares a quorum queue reads the broker version, counts a requeue once, and does not warn', { timeout: 30000 }, async (t) => {
+  const api = await managementApiOrSkip(t);
+  if (!api) {
+    return;
+  }
+
+  const harness = await createHarness('quorum-floor');
+  let edgeChannel: EdgeChannel | undefined;
+  // A quorum queue is durable and never exclusive, so it outlives the connection: close the
+  // consumer first, so it cannot declare the queue again, then delete the queue.
+  t.after(async () => {
+    await edgeChannel?.close().catch(() => undefined);
+    await withChannel(harness.controlConnection, (channel) => channel.deleteQueue(harness.consumerQueueName)).catch(() => undefined);
+    await destroyHarness(harness);
+  });
+
+  edgeChannel = await createEdgeChannel({
+    amqpUrl: harness.amqpUrl,
+    siteId: harness.siteId,
+    nodeId: harness.nodeId,
+    runtimeConsumerVersion: '0.1.0',
+    runtimeProducerVersion: '0.1.0',
+    jobsExchange: harness.jobsExchange,
+    eventsExchange: harness.eventsExchange,
+    deadLetterExchange: harness.deadLetterExchange,
+    consumerQueueName: harness.consumerQueueName,
+    consumerQueueOptions: { durable: true, arguments: { 'x-queue-type': 'quorum' } },
+    prefetchCount: 1,
+    connectionName: `amqp-mcp-edge-quorum-floor-${harness.runId}`,
+  });
+  const channel = edgeChannel;
+
+  const attempts: Array<number | undefined> = [];
+  const done = new Promise<void>((resolve) => {
+    channel.consumer.onJob(async (_job, delivery) => {
+      attempts.push(delivery.deliveryAttempt);
+      if (attempts.length === 1) {
+        await channel.consumer.nack(delivery, { requeue: true });
+        return;
+      }
+
+      await channel.consumer.ack(delivery);
+      resolve();
+    });
+  });
+  await channel.consumer.start();
+
+  // The queue the consumer declared is a quorum queue, and the broker is 4.x.
+  const vhost = decodeURIComponent(new URL(harness.amqpUrl).pathname.slice(1)) || '/';
+  const queue = await managementGet<{ type?: string }>(api, `/api/queues/${encodeURIComponent(vhost)}/${encodeURIComponent(harness.consumerQueueName)}`);
+  assert.equal(queue.type, 'quorum');
+  assert.match(String((await channel.consumer.health()).details?.brokerVersion), /^4\./);
+
+  const job = createExecutionJob({
+    messageId: `job-${harness.runId}`,
+    payload: { ...createExecutionJob().payload, jobId: `job-${harness.runId}`, attemptId: `attempt-${harness.runId}`, target: { siteId: harness.siteId, nodeId: harness.nodeId } },
+  });
+  harness.controlChannel.publish(harness.jobsExchange, buildJobRoutingKey(job.payload.target, job.payload.capability), Buffer.from(JSON.stringify(job), 'utf8'), {
+    contentType: 'application/json',
+    messageId: job.messageId,
+  });
+  await done;
+
+  // One requeue, counted once; on RabbitMQ 3.x the second delivery would read 3.
+  assert.deepEqual(attempts, [1, 2]);
+  await sleep(50);
+  assert.deepEqual(brokerWarnings, []);
+});
 
 test('publisher confirms: an event the broker nacks rejects the publish, and the job is never acked', { timeout: 60000 }, async (t) => {
   const api = await managementApiOrSkip(t);
