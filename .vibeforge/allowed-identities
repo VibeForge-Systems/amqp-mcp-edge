@@ -5,3 +5,7 @@
 ^noreply@anthropic\.com$
 @vibeforgesystems\.com$
 @vibeforgesystems\.net$
+# GitHub's own service identities, already public: the committer of every Dependabot update and web-UI
+# merge, and the Signed-off-by trailer Dependabot adds. Neither is a person's address.
+^noreply@github\.com$
+^support@github\.com$
