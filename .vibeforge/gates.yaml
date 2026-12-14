@@ -282,8 +282,14 @@ checks:
       fails loudly instead. If an advisory with no published fix blocks a push,
       skip this one check for that push (VF_SKIP_VULN_SCAN=1 git push) and file
       it, rather than --no-verify, which drops the whole bar.
+
+      THE AUDIT RUNS ON PINNED npm 10.9.9 (npx), not on whatever npm is on
+      PATH. An audit's verdict comes from the npm that runs it as well as from
+      the advisory data, so a laptop and a container on different npm versions
+      could disagree about the same commit. 10.9.9 is the npm Node 22 ships
+      with (engines: >=22). Raise the pin deliberately.
     run: |
-      npm audit --audit-level=high --no-offline
+      npx --yes npm@10.9.9 audit --audit-level=high --no-offline
 
   - id: outgoing-files
     desc: no oversized, credential-bearing or output-laden files in any outgoing commit
