@@ -39,7 +39,7 @@
 
 set -uo pipefail
 
-VF_VERSION="1.1.0"
+VF_VERSION="1.1.1"
 
 # --- locate repo + manifest ---------------------------------------------------
 # SELF is resolved before any cd so --pristine can re-run this same script from
@@ -628,5 +628,14 @@ if [ "$BLOCKING_SKIP" -ne 0 ] && [ "${VF_GATE_ALLOW_SKIP:-0}" != "1" ]; then
   printf '\n%s✗ GATE INCOMPLETE%s — a check was SKIPPED, so this run is weaker than the bar you declared.\n' "$ylw" "$rst"
   printf '   Install the tool it named, or accept the gap explicitly with VF_GATE_ALLOW_SKIP=1.\n'
   exit 2
+fi
+if [ "$BLOCKING_SKIP" -ne 0 ]; then
+  # Only reachable with VF_GATE_ALLOW_SKIP=1: exit 0 stays, but the verdict must
+  # not claim coverage the run did not provide. Name every check that did not run.
+  skipped_ids=(); for i in "${!R_ID[@]}"; do [ "${R_VERDICT[$i]}" = SKIP ] && skipped_ids+=("${R_ID[$i]}"); done
+  skipped_list="${skipped_ids[*]}"
+  printf '\n%s⚠ GATE PASSED WITH ACCEPTED GAPS%s — %s check(s) skipped: %s\n' "$ylw" "$rst" "${#skipped_ids[@]}" "${skipped_list// /, }"
+  printf '   VF_GATE_ALLOW_SKIP=1 accepted the gap; those checks did NOT run for stage '\''%s'\''.\n' "$STAGE"
+  exit 0
 fi
 printf '\n%s✓ GATE PASSED%s — every declared check for stage '\''%s'\'' ran and passed.\n' "$grn" "$rst" "$STAGE"

@@ -52,6 +52,18 @@ checks:
       "$VF_ROOT/.vibeforge/gate.sh" --list > /dev/null
       echo "manifest parses"
 
+  - id: gate-summary-selftest
+    desc: the runner's closing verdict matches what the run proved
+    stage: commit
+    why: |
+      With VF_GATE_ALLOW_SKIP=1 the runner exits 0 on a skipped check. Its last
+      line is what a person or agent reads to learn what was proven, so it must
+      not say every declared check ran when some did not (runner 1.1.0 did).
+      The self-test runs the runner on throwaway manifests and asserts both
+      verdicts: zero skips, and accepted skips with the skipped ids named.
+    run: |
+      "$VF_ROOT/.vibeforge/selftest-summary.sh"
+
   - id: no-merge-markers
     desc: no unresolved conflict markers
     stage: commit
