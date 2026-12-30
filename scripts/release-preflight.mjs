@@ -58,15 +58,18 @@ if (pkg.version !== version) {
 
 // The section runs from its heading to the next "## [" heading.
 const changelog = readFileSync(`${root}CHANGELOG.md`, 'utf8').split('\n');
-const escaped = version.replace(/[.+-]/g, '\\$&');
-const heading = new RegExp(`^## \\[${escaped}\\](?:\\s+-\\s+(.*))?\\s*$`);
-const start = changelog.findIndex((line) => heading.test(line));
+// The version is matched as plain text, so nothing in it needs escaping for a regular expression.
+const headingPrefix = `## [${version}]`;
+const headingRest = /^(?:\s+-\s+(.*))?\s*$/;
+const matchHeading = (line) =>
+  line.startsWith(headingPrefix) ? headingRest.exec(line.slice(headingPrefix.length)) : null;
+const start = changelog.findIndex((line) => matchHeading(line) !== null);
 
 if (start < 0) {
   fail(`CHANGELOG.md has no "## [${version}]" section`);
 }
 
-const date = heading.exec(changelog[start])[1];
+const date = matchHeading(changelog[start])[1];
 if (!allowUndated && !/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) {
   fail(`the CHANGELOG.md heading for ${version} must carry the release date, as "## [${version}] - YYYY-MM-DD"`);
 }
