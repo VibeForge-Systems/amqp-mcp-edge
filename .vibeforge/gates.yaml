@@ -56,11 +56,12 @@ checks:
     desc: the runner's closing verdict matches what the run proved
     stage: commit
     why: |
-      With VF_GATE_ALLOW_SKIP=1 the runner exits 0 on a skipped check. Its last
-      line is what a person or agent reads to learn what was proven, so it must
-      not say every declared check ran when some did not (runner 1.1.0 did).
-      The self-test runs the runner on throwaway manifests and asserts both
-      verdicts: zero skips, and accepted skips with the skipped ids named.
+      The runner also exits 0 when a check did not run, because its skip_env is
+      set, VF_GATE_ALLOW_SKIP=1 accepted a missing tool or --only left it out,
+      and when an advisory check failed. Its last lines are what a person or
+      agent reads to learn what was proven, so in those cases they must not say
+      that every declared check ran and passed. The self-test runs the runner on
+      throwaway manifests and asserts the verdict for each case, ids included.
     run: |
       "$VF_ROOT/.vibeforge/selftest-summary.sh"
 
